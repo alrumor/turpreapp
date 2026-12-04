@@ -1,0 +1,15 @@
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.gz
+*.log
+.DS_Store
+Thumbs.db
+.pytest_cache/
+.ipynb_checkpoints/
+*.tmp
+*.bak
+node_modules/

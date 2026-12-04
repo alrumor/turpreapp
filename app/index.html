@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Monitor de presión turística y alojamiento en Málaga.">
+  <title>Monitor de Presión Turística · Málaga</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-bar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none">
+            <path d="M10 29.5 17 22l6.5 5.5L34 15.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M12 36h24" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+            <circle cx="36" cy="13" r="3.4" fill="currentColor"/>
+          </svg>
+        </span>
+        <div class="brand-copy">
+          <p class="brand-kicker">Observatorio de alojamiento</p>
+          <h1>Presión turística en Airbnb <span>Málaga</span></h1>
+        </div>
+      </div>
+      <div class="app-meta">
+        <span class="snapshot">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v6l3 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="8" r="5.7" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".6"/></svg>
+          Datos: sep 2026
+        </span>
+        <span class="status-pill is-connecting" id="statusPill" role="status" aria-live="polite">
+          <span class="status-dot"></span>
+          <span id="statusText">Conectando...</span>
+        </span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="map-panel" aria-labelledby="mapTitle">
+        <div class="map-header">
+          <div>
+            <p class="eyebrow">Mapa interactivo</p>
+            <h2 id="mapTitle">Densidad de alojamientos</h2>
+          </div>
+          <div class="segmented" id="metricSwitch" role="group" aria-label="Métrica del mapa">
+            <button type="button" data-metric="density" class="is-active">Densidad</button>
+            <button type="button" data-metric="price">Precio medio</button>
+          </div>
+        </div>
+        <div class="map-stage">
+          <div id="map"></div>
+          <div class="map-chip" id="mapSummary">Preparando el mapa</div>
+          <div class="map-legend" id="mapLegend" aria-live="polite"></div>
+          <p class="map-caption">Cada punto es un alojamiento · color por precio</p>
+        </div>
+      </section>
+
+      <aside class="side-panel">
+        <section class="panel filters-panel" aria-labelledby="filtersTitle">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Segmentación</p>
+              <h3 id="filtersTitle">Filtros</h3>
+            </div>
+            <button type="button" class="text-button" id="resetFilters">Restablecer</button>
+          </div>
+          <div class="filter-grid">
+            <label class="field" for="neighbourhoodFilter">
+              <span>Barrio</span>
+              <span class="select-wrap">
+                <select id="neighbourhoodFilter">
+                  <option value="">Todos los barrios</option>
+                </select>
+              </span>
+            </label>
+            <label class="field" for="roomTypeFilter">
+              <span>Tipo de alojamiento</span>
+              <span class="select-wrap">
+                <select id="roomTypeFilter">
+                  <option value="">Todos los tipos</option>
+                </select>
+              </span>
+            </label>
+          </div>
+          <div class="field price-field">
+            <div class="field-line">
+              <span>Precio por noche</span>
+              <output id="priceOutput">—</output>
+            </div>
+            <div class="dual-range" id="priceRange">
+              <span class="range-rail"></span>
+              <span class="range-fill" id="rangeFill"></span>
+              <input type="range" id="priceMinSlider" min="0" max="1000" value="0" step="1" aria-label="Precio mínimo por noche">
+              <input type="range" id="priceMaxSlider" min="0" max="1000" value="1000" step="1" aria-label="Precio máximo por noche">
+            </div>
+            <div class="range-labels">
+              <span id="priceMinLabel">—</span>
+              <span id="priceMaxLabel">—</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="kpi-grid" aria-label="Indicadores del mercado">
+          <article class="kpi-card">
+            <span class="kpi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M4 20V9.5L12 4l8 5.5V20" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9 20v-6h6v6" stroke="currentColor" stroke-width="1.6"/></svg>
+            </span>
+            <div class="kpi-copy">
+              <span class="kpi-label">Alojamientos</span>
+              <strong id="kpiListings">—</strong>
+              <small id="kpiListingsHint">ofertas activas</small>
+            </div>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M12 3v18M17 7.5c0-2-1.8-3-5-3s-5 1-5 3 1.8 2.8 5 3.5 5 1.5 5 3.5-1.8 3-5 3-5-1-5-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </span>
+            <div class="kpi-copy">
+              <span class="kpi-label">Precio medio</span>
+              <strong id="kpiPrice">—</strong>
+              <small>por noche</small>
+            </div>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" stroke-width="1.6"/><path d="M8 9h8M8 13h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="kpi-copy">
+              <span class="kpi-label">Vivienda entera</span>
+              <strong id="kpiEntire">—</strong>
+              <small>del total filtrado</small>
+            </div>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-3-5.4 3 1.1-6.1-4.5-4.3 6.1-.8L12 3Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="kpi-copy">
+              <span class="kpi-label">Valoración media</span>
+              <strong id="kpiRating">—</strong>
+              <small>sobre 5 puntos</small>
+            </div>
+          </article>
+        </section>
+
+        <section class="panel chart-panel" aria-labelledby="mainChartTitle">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Estructura del mercado</p>
+              <h3 id="mainChartTitle">Precio y oferta</h3>
+            </div>
+            <div class="mini-tabs" id="mainChartTabs" role="group" aria-label="Gráfico principal">
+              <button type="button" data-tab="price" class="is-active">Precios</button>
+              <button type="button" data-tab="supply">Oferta</button>
+            </div>
+          </div>
+          <div class="chart-wrap" id="mainChartWrap">
+            <canvas id="mainChart"></canvas>
+          </div>
+          <p class="chart-foot" id="mainChartFoot">Cargando distribución...</p>
+        </section>
+
+        <section class="panel chart-panel reviews-panel" aria-labelledby="reviewChartTitle">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Voz del visitante</p>
+              <h3 id="reviewChartTitle">Reseñas recientes</h3>
+            </div>
+            <div class="mini-tabs" id="reviewChartTabs" role="group" aria-label="Análisis de reseñas">
+              <button type="button" data-tab="topics" class="is-active">Temas</button>
+              <button type="button" data-tab="zones">Zonas</button>
+            </div>
+          </div>
+          <div class="sentiment-strip" id="reviewSummary">
+            <span class="sentiment-pill is-positive"><i></i><b id="sentPositive">—</b> positivas</span>
+            <span class="sentiment-pill is-negative"><i></i><b id="sentNegative">—</b> negativas</span>
+            <span class="sentiment-pill is-neutral"><i></i><b id="sentNeutral">—</b> neutras</span>
+          </div>
+          <div class="chart-wrap review-chart-wrap" id="reviewChartWrap">
+            <canvas id="reviewChart"></canvas>
+          </div>
+          <p class="chart-foot" id="reviewChartFoot">Cargando reseñas...</p>
+        </section>
+
+        <p class="source-note">Fuente: Inside Airbnb · Málaga · Precios en USD. La muestra de reseñas cubre los dos últimos años disponibles.</p>
+      </aside>
+    </main>
+  </div>
+
+  <div class="loading-backdrop" id="loadingScreen">
+    <div class="loading-card">
+      <div class="loader-mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="23" stroke="currentColor" stroke-width="2" opacity=".18"/><path d="M32 9a23 23 0 0 1 23 23" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M18 40.5 25 33l6 5.5L41 26" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <p class="eyebrow">Monitor de presión turística</p>
+      <h2 id="loadingTitle">Cargando datos...</h2>
+      <p id="loadingDetail">Conectando con el servidor local.</p>
+      <div class="loading-bar"><span></span></div>
+      <button type="button" class="retry-button" id="retryButton" hidden>Reintentar conexión</button>
+      <p class="loading-hint">El primer arranque puede tardar unos segundos.</p>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="alert" aria-live="assertive"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
