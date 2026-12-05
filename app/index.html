@@ -15,32 +15,6 @@
 </head>
 <body>
   <div class="app-shell">
-    <header class="app-bar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 48 48" fill="none">
-            <path d="M10 29.5 17 22l6.5 5.5L34 15.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M12 36h24" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
-            <circle cx="36" cy="13" r="3.4" fill="currentColor"/>
-          </svg>
-        </span>
-        <div class="brand-copy">
-          <p class="brand-kicker">Observatorio de alojamiento</p>
-          <h1>Presión turística en Airbnb <span>Málaga</span></h1>
-        </div>
-      </div>
-      <div class="app-meta">
-        <span class="snapshot">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v6l3 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="8" r="5.7" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".6"/></svg>
-          Datos: sep 2026
-        </span>
-        <span class="status-pill is-connecting" id="statusPill" role="status" aria-live="polite">
-          <span class="status-dot"></span>
-          <span id="statusText">Conectando...</span>
-        </span>
-      </div>
-    </header>
-
     <main class="workspace">
       <section class="map-panel" aria-labelledby="mapTitle">
         <div class="map-header">
@@ -48,9 +22,12 @@
             <p class="eyebrow">Mapa interactivo</p>
             <h2 id="mapTitle">Densidad de alojamientos</h2>
           </div>
-          <div class="segmented" id="metricSwitch" role="group" aria-label="Métrica del mapa">
-            <button type="button" data-metric="density" class="is-active">Densidad</button>
-            <button type="button" data-metric="price">Precio medio</button>
+          <div class="map-actions">
+            <div class="segmented" id="metricSwitch" role="group" aria-label="Métrica del mapa">
+              <button type="button" data-metric="density" class="is-active">Densidad</button>
+              <button type="button" data-metric="price">Precio medio</button>
+            </div>
+            <button type="button" class="panel-toggle" id="sidePanelToggle" aria-pressed="false" aria-label="Ocultar panel de datos">Ocultar panel</button>
           </div>
         </div>
         <div class="map-stage">
@@ -115,6 +92,7 @@
               <span class="kpi-label">Alojamientos</span>
               <strong id="kpiListings">—</strong>
               <small id="kpiListingsHint">ofertas activas</small>
+              <span class="delta-badge kpi-badge" id="kpiListingsBadge" hidden></span>
             </div>
           </article>
           <article class="kpi-card">
@@ -125,6 +103,7 @@
               <span class="kpi-label">Precio medio</span>
               <strong id="kpiPrice">—</strong>
               <small>por noche</small>
+              <span class="delta-badge kpi-badge" id="kpiPriceBadge" hidden></span>
             </div>
           </article>
           <article class="kpi-card">
@@ -135,6 +114,7 @@
               <span class="kpi-label">Vivienda entera</span>
               <strong id="kpiEntire">—</strong>
               <small>del total filtrado</small>
+              <span class="delta-badge kpi-badge" id="kpiEntireBadge" hidden></span>
             </div>
           </article>
           <article class="kpi-card">
@@ -145,6 +125,7 @@
               <span class="kpi-label">Valoración media</span>
               <strong id="kpiRating">—</strong>
               <small>sobre 5 puntos</small>
+              <span class="delta-badge kpi-badge" id="kpiRatingBadge" hidden></span>
             </div>
           </article>
         </section>
@@ -199,8 +180,8 @@
         <svg viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="23" stroke="currentColor" stroke-width="2" opacity=".18"/><path d="M32 9a23 23 0 0 1 23 23" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M18 40.5 25 33l6 5.5L41 26" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </div>
       <p class="eyebrow">Monitor de presión turística</p>
-      <h2 id="loadingTitle">Cargando datos...</h2>
-      <p id="loadingDetail">Conectando con el servidor local.</p>
+      <h2 id="loadingTitle">Conectando con el servidor de datos...</h2>
+      <p id="loadingDetail">Conectando con el servidor de datos (puede tardar unos segundos en el primer inicio)...</p>
       <div class="loading-bar"><span></span></div>
       <button type="button" class="retry-button" id="retryButton" hidden>Reintentar conexión</button>
       <p class="loading-hint">El primer arranque puede tardar unos segundos.</p>

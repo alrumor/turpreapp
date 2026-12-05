@@ -2,7 +2,9 @@ import math
 import os
 import re
 import unicodedata
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -210,10 +212,8 @@ def load_geojson() -> dict:
         return json.load(handle)
 
 
-GEOJSON = load_geojson()
-GEO_NAMES = [
-    feature["properties"]["neighbourhood"] for feature in GEOJSON["features"]
-]
+GEOJSON = {"type": "FeatureCollection", "features": []}
+GEO_NAMES: list = []
 
 
 def ring_area(ring: list) -> float:
@@ -254,108 +254,18 @@ def geometry_area(geometry: dict) -> float:
     return max(total, 0.0)
 
 
-GEO_AREAS = {
-    feature["properties"]["neighbourhood"]: geometry_area(feature["geometry"])
-    for feature in GEOJSON["features"]
-}
+GEO_AREAS: dict = {}
 
 
-LISTINGS = pd.read_csv(DATA_DIR / "listings_clean.csv")
-LISTINGS["price"] = pd.to_numeric(LISTINGS["price"], errors="coerce").round(2)
-LISTINGS["latitude"] = pd.to_numeric(LISTINGS["latitude"], errors="coerce")
-LISTINGS["longitude"] = pd.to_numeric(LISTINGS["longitude"], errors="coerce")
-LISTINGS["number_of_reviews"] = (
-    pd.to_numeric(LISTINGS["number_of_reviews"], errors="coerce").fillna(0).astype(int)
-)
-LISTINGS["review_scores_rating"] = pd.to_numeric(
-    LISTINGS["review_scores_rating"], errors="coerce"
-)
-LISTINGS["neighbourhood_cleansed"] = LISTINGS["neighbourhood_cleansed"].astype(str)
-LISTINGS["room_type"] = LISTINGS["room_type"].astype(str)
-LISTINGS = LISTINGS.dropna(subset=["latitude", "longitude"]).reset_index(drop=True)
+LISTINGS = pd.DataFrame()
+PRICE_P99 = 0.0
 
-VALID_PRICES = LISTINGS["price"].dropna()
-PRICE_P99 = (
-    float(VALID_PRICES.quantile(0.99)) if not VALID_PRICES.empty else 0.0
-)
-
-REVIEWS = pd.read_csv(DATA_DIR / "reviews_clean.csv", parse_dates=["date"])
-REVIEWS["listing_id"] = pd.to_numeric(REVIEWS["listing_id"], errors="coerce")
-REVIEWS = REVIEWS.dropna(subset=["listing_id"]).copy()
-REVIEWS["listing_id"] = REVIEWS["listing_id"].astype(int)
-REVIEWS["comments"] = REVIEWS["comments"].fillna("").astype(str)
-REVIEWS = REVIEWS.merge(
-    LISTINGS[
-        [
-            "id",
-            "neighbourhood_cleansed",
-            "room_type",
-            "price",
-        ]
-    ],
-    left_on="listing_id",
-    right_on="id",
-    how="inner",
-).drop(columns=["id"])
-
-sentiment_values = np.zeros(len(REVIEWS), dtype=np.int8)
-aspect_scores = {
-    key: np.zeros(len(REVIEWS), dtype=np.int8) for key in ASPECTS
-}
-aspect_mentions = {
-    key: np.zeros(len(REVIEWS), dtype=bool) for key in ASPECTS
-}
-
-for index, comment in enumerate(REVIEWS["comments"]):
-    normalized = normalize_text(comment)
-    positive_total = sum(normalized.count(word) for word in POSITIVE_WORDS)
-    negative_total = sum(normalized.count(word) for word in NEGATIVE_WORDS)
-    if positive_total > negative_total:
-        overall = 1
-    elif negative_total > positive_total:
-        overall = -1
-    else:
-        overall = 0
-    sentiment_values[index] = overall
-    sentences = [
-        sentence
-        for sentence in re.split(r"[.!?;\n]+", normalized)
-        if sentence.strip()
-    ]
-    for key, (_, terms) in ASPECTS.items():
-        if not any(term in normalized for term in terms):
-            continue
-        aspect_mentions[key][index] = True
-        positive_aspect = 0
-        negative_aspect = 0
-        for sentence in sentences:
-            if not any(term in sentence for term in terms):
-                continue
-            positive_aspect += sum(
-                sentence.count(word) for word in POSITIVE_WORDS
-            )
-            negative_aspect += sum(
-                sentence.count(word) for word in NEGATIVE_WORDS
-            )
-        if positive_aspect == negative_aspect:
-            aspect_scores[key][index] = overall
-        else:
-            aspect_scores[key][index] = (
-                1 if positive_aspect > negative_aspect else -1
-            )
-
-REVIEWS["sentiment"] = sentiment_values
-for key in ASPECTS:
-    REVIEWS[f"mention_{key}"] = aspect_mentions[key]
-    REVIEWS[f"score_{key}"] = aspect_scores[key]
-
-REVIEW_DATES = REVIEWS["date"].dropna()
-REVIEW_DATE_MIN = (
-    REVIEW_DATES.min().strftime("%Y-%m-%d") if not REVIEW_DATES.empty else None
-)
-REVIEW_DATE_MAX = (
-    REVIEW_DATES.max().strftime("%Y-%m-%d") if not REVIEW_DATES.empty else None
-)
+REVIEWS = pd.DataFrame()
+REVIEW_DATE_MIN = None
+REVIEW_DATE_MAX = None
+NEIGHBOURHOOD_STATS_BASE: list = []
+CIUDAD_BASELINE: dict = {}
+REVIEW_STATS_BASE: dict = {}
 
 
 def safe_float(value, digits: int = 2):
@@ -404,16 +314,51 @@ def filtered_reviews(
     return result
 
 
+def pct_variation(value, baseline) -> Optional[float]:
+    value_f = safe_float(value)
+    base_f = safe_float(baseline)
+    if value_f is None or base_f is None or base_f == 0:
+        return None
+    result = round((value_f - base_f) / base_f * 100, 1)
+    return 0.0 if result == 0 else result
+
+
+def city_variation(item: dict, baseline: dict) -> dict:
+    return {
+        "listings": pct_variation(item.get("listings"), baseline.get("avg_listings_per_neighbourhood")),
+        "avg_price": pct_variation(item.get("avg_price"), baseline.get("avg_price")),
+        "entire_pct": pct_variation(item.get("entire_pct"), baseline.get("entire_pct")),
+        "avg_rating": pct_variation(item.get("avg_rating"), baseline.get("avg_rating")),
+        "density": pct_variation(item.get("density"), baseline.get("avg_density")),
+    }
+
+
+def kpi_variation(kpis: dict, baseline: dict) -> dict:
+    return {
+        "listings": pct_variation(kpis.get("listings"), baseline.get("avg_listings_per_neighbourhood")),
+        "avg_price": pct_variation(kpis.get("avg_price"), baseline.get("avg_price")),
+        "entire_pct": pct_variation(kpis.get("entire_pct"), baseline.get("entire_pct")),
+        "avg_rating": pct_variation(kpis.get("avg_rating"), baseline.get("avg_rating")),
+    }
+
+
 def neighbourhood_stats(
-    listings: pd.DataFrame, reviews: pd.DataFrame
+    listings: pd.DataFrame,
+    reviews: pd.DataFrame,
+    names: Optional[list] = None,
+    areas: Optional[dict] = None,
+    baseline: Optional[dict] = None,
 ) -> list[dict]:
     review_counts = reviews.groupby("neighbourhood_cleansed").size()
-    names = GEO_NAMES or sorted(listings["neighbourhood_cleansed"].unique())
+    names = names if names is not None else (
+        GEO_NAMES or sorted(listings["neighbourhood_cleansed"].unique())
+    )
+    areas = areas if areas is not None else GEO_AREAS
     output = []
     for name in names:
         subset = listings[listings["neighbourhood_cleansed"] == name]
         total = int(len(subset))
-        area = GEO_AREAS.get(name)
+        area = areas.get(name)
         prices = subset["price"].dropna()
         ratings = subset["review_scores_rating"].dropna()
         whole = int((subset["room_type"] == "Entire home/apt").sum())
@@ -435,7 +380,11 @@ def neighbourhood_stats(
                 "reviews": int(review_counts.get(name, 0)),
             }
         )
-    return sorted(output, key=lambda item: item["listings"], reverse=True)
+    ordered = sorted(output, key=lambda item: item["listings"], reverse=True)
+    if baseline:
+        for item in ordered:
+            item["vs_city"] = city_variation(item, baseline)
+    return ordered
 
 
 def review_statistics(reviews: pd.DataFrame) -> dict:
@@ -539,7 +488,153 @@ def review_statistics(reviews: pd.DataFrame) -> dict:
     }
 
 
-app = FastAPI(title="Monitor de Presión Turística", version="1.0.0")
+def compute_ciudad_baseline(
+    listings: pd.DataFrame, names: list, per_barrio: list
+) -> dict:
+    total = int(len(listings))
+    prices = listings["price"].dropna()
+    ratings = listings["review_scores_rating"].dropna()
+    count = len(names) or 1
+    entire_count = int((listings["room_type"] == "Entire home/apt").sum())
+    densities = [item["density"] for item in per_barrio]
+    return {
+        "avg_price": safe_float(prices.mean()) if not prices.empty else None,
+        "avg_listings_per_neighbourhood": round(total / count, 2),
+        "avg_density": round(sum(densities) / count, 2) if densities else 0.0,
+        "entire_pct": round(entire_count / total * 100, 1) if total else None,
+        "avg_rating": safe_float(ratings.mean()) if not ratings.empty else None,
+        "total_listings": total,
+        "neighbourhoods_count": len(names),
+    }
+
+
+def load_data() -> None:
+    global GEOJSON, GEO_NAMES, GEO_AREAS, NEIGHBOURHOOD_NAMES
+    global LISTINGS, REVIEWS, PRICE_P99
+    global REVIEW_DATE_MIN, REVIEW_DATE_MAX
+    global NEIGHBOURHOOD_STATS_BASE, CIUDAD_BASELINE, REVIEW_STATS_BASE
+
+    GEOJSON = load_geojson()
+    GEO_NAMES = [
+        feature["properties"]["neighbourhood"] for feature in GEOJSON["features"]
+    ]
+    GEO_AREAS = {
+        feature["properties"]["neighbourhood"]: geometry_area(feature["geometry"])
+        for feature in GEOJSON["features"]
+    }
+
+    listings = pd.read_csv(DATA_DIR / "listings_clean.csv")
+    listings["price"] = pd.to_numeric(listings["price"], errors="coerce").round(2)
+    listings["latitude"] = pd.to_numeric(listings["latitude"], errors="coerce")
+    listings["longitude"] = pd.to_numeric(listings["longitude"], errors="coerce")
+    listings["number_of_reviews"] = (
+        pd.to_numeric(listings["number_of_reviews"], errors="coerce").fillna(0).astype(int)
+    )
+    listings["review_scores_rating"] = pd.to_numeric(
+        listings["review_scores_rating"], errors="coerce"
+    )
+    listings["neighbourhood_cleansed"] = listings["neighbourhood_cleansed"].astype(str)
+    listings["room_type"] = listings["room_type"].astype(str)
+    LISTINGS = listings.dropna(subset=["latitude", "longitude"]).reset_index(drop=True)
+
+    valid_prices = LISTINGS["price"].dropna()
+    PRICE_P99 = float(valid_prices.quantile(0.99)) if not valid_prices.empty else 0.0
+
+    reviews = pd.read_csv(DATA_DIR / "reviews_clean.csv", parse_dates=["date"])
+    reviews["listing_id"] = pd.to_numeric(reviews["listing_id"], errors="coerce")
+    reviews = reviews.dropna(subset=["listing_id"]).copy()
+    reviews["listing_id"] = reviews["listing_id"].astype(int)
+    reviews["comments"] = reviews["comments"].fillna("").astype(str)
+    reviews = reviews.merge(
+        LISTINGS[["id", "neighbourhood_cleansed", "room_type", "price"]],
+        left_on="listing_id",
+        right_on="id",
+        how="inner",
+    ).drop(columns=["id"])
+
+    sentiment_values = np.zeros(len(reviews), dtype=np.int8)
+    aspect_scores = {key: np.zeros(len(reviews), dtype=np.int8) for key in ASPECTS}
+    aspect_mentions = {key: np.zeros(len(reviews), dtype=bool) for key in ASPECTS}
+
+    for index, comment in enumerate(reviews["comments"]):
+        normalized = normalize_text(comment)
+        positive_total = sum(normalized.count(word) for word in POSITIVE_WORDS)
+        negative_total = sum(normalized.count(word) for word in NEGATIVE_WORDS)
+        if positive_total > negative_total:
+            overall = 1
+        elif negative_total > positive_total:
+            overall = -1
+        else:
+            overall = 0
+        sentiment_values[index] = overall
+        sentences = [
+            sentence
+            for sentence in re.split(r"[.!?;\n]+", normalized)
+            if sentence.strip()
+        ]
+        for key, (_, terms) in ASPECTS.items():
+            if not any(term in normalized for term in terms):
+                continue
+            aspect_mentions[key][index] = True
+            positive_aspect = 0
+            negative_aspect = 0
+            for sentence in sentences:
+                if not any(term in sentence for term in terms):
+                    continue
+                positive_aspect += sum(
+                    sentence.count(word) for word in POSITIVE_WORDS
+                )
+                negative_aspect += sum(
+                    sentence.count(word) for word in NEGATIVE_WORDS
+                )
+            if positive_aspect == negative_aspect:
+                aspect_scores[key][index] = overall
+            else:
+                aspect_scores[key][index] = (
+                    1 if positive_aspect > negative_aspect else -1
+                )
+
+    reviews["sentiment"] = sentiment_values
+    for key in ASPECTS:
+        reviews[f"mention_{key}"] = aspect_mentions[key]
+        reviews[f"score_{key}"] = aspect_scores[key]
+    REVIEWS = reviews
+
+    review_dates = REVIEWS["date"].dropna()
+    REVIEW_DATE_MIN = review_dates.min().strftime("%Y-%m-%d") if not review_dates.empty else None
+    REVIEW_DATE_MAX = review_dates.max().strftime("%Y-%m-%d") if not review_dates.empty else None
+
+    names = GEO_NAMES or sorted(LISTINGS["neighbourhood_cleansed"].dropna().unique().tolist())
+    NEIGHBOURHOOD_NAMES = names
+
+    raw_per_barrio = neighbourhood_stats(LISTINGS, REVIEWS, names, GEO_AREAS)
+    CIUDAD_BASELINE = compute_ciudad_baseline(LISTINGS, names, raw_per_barrio)
+    NEIGHBOURHOOD_STATS_BASE = [
+        {**item, "vs_city": city_variation(item, CIUDAD_BASELINE)}
+        for item in raw_per_barrio
+    ]
+    REVIEW_STATS_BASE = review_statistics(REVIEWS)
+
+
+def release_data() -> None:
+    global LISTINGS, REVIEWS, NEIGHBOURHOOD_STATS_BASE, CIUDAD_BASELINE, REVIEW_STATS_BASE
+    LISTINGS = pd.DataFrame()
+    REVIEWS = pd.DataFrame()
+    NEIGHBOURHOOD_STATS_BASE = []
+    CIUDAD_BASELINE = {}
+    REVIEW_STATS_BASE = {}
+
+
+@asynccontextmanager
+async def lifespan(app):
+    load_data()
+    yield
+    dashboard_cached.cache_clear()
+    reviews_cached.cache_clear()
+    release_data()
+
+
+app = FastAPI(title="Monitor de Presión Turística", version="1.0.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
@@ -548,15 +643,16 @@ app.add_middleware(
         for origin in os.getenv("ALLOWED_ORIGINS", "").split(",")
         if origin.strip()
     ],
-    allow_origin_regex=(
-        r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
-        r"|^https://[a-z0-9-]+\.github\.io$"
-        r"|^https://[a-z0-9-]+\.onrender\.com$"
-    ),
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=False,
     allow_methods=["GET", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
 
 
 @app.get("/api/health")
@@ -569,11 +665,7 @@ def health():
     }
 
 
-NEIGHBOURHOOD_NAMES = (
-    GEO_NAMES
-    if GEO_NAMES
-    else sorted(LISTINGS["neighbourhood_cleansed"].dropna().unique().tolist())
-)
+NEIGHBOURHOOD_NAMES: list = []
 
 
 @app.get("/api/meta")
@@ -598,6 +690,7 @@ def meta():
         },
         "review_dates": [REVIEW_DATE_MIN, REVIEW_DATE_MAX],
         "neighbourhoods": NEIGHBOURHOOD_NAMES,
+        "ciudad_baseline": CIUDAD_BASELINE,
         "room_types": [
             {
                 "value": room_type,
@@ -621,9 +714,30 @@ def dashboard(
     price_min: Optional[float] = Query(default=None, ge=0),
     price_max: Optional[float] = Query(default=None, ge=0),
 ):
+    return dashboard_cached(neighbourhood, room_type, price_min, price_max)
+
+
+@lru_cache(maxsize=512)
+def dashboard_cached(
+    neighbourhood: Optional[str],
+    room_type: Optional[str],
+    price_min: Optional[float],
+    price_max: Optional[float],
+) -> dict:
     listings = filtered_listings(neighbourhood, room_type, price_min, price_max)
     reviews = filtered_reviews(neighbourhood, room_type, price_min, price_max)
-    stats = neighbourhood_stats(listings, reviews)
+    no_filters = (
+        not neighbourhood
+        and not room_type
+        and price_min is None
+        and price_max is None
+    )
+    if no_filters and NEIGHBOURHOOD_STATS_BASE:
+        stats = list(NEIGHBOURHOOD_STATS_BASE)
+    else:
+        stats = neighbourhood_stats(
+            listings, reviews, NEIGHBOURHOOD_NAMES, GEO_AREAS, CIUDAD_BASELINE
+        )
     total = int(len(listings))
     prices = listings["price"].dropna()
     ratings = listings["review_scores_rating"].dropna()
@@ -659,9 +773,19 @@ def dashboard(
             "name": item["name"],
             "listings": item["listings"],
             "avg_price": item["avg_price"],
+            "vs_city": item.get("vs_city"),
         }
         for item in stats
     ]
+    kpis = {
+        "listings": total,
+        "avg_price": safe_float(prices.mean()) if not prices.empty else None,
+        "entire_pct": round(entire / total * 100, 1) if total else None,
+        "avg_rating": safe_float(ratings.mean()) if not ratings.empty else None,
+        "reviews": int(len(reviews)),
+        "neighbourhoods": active_neighbourhoods,
+    }
+    kpis["vs_city"] = kpi_variation(kpis, CIUDAD_BASELINE)
     return {
         "filters": {
             "neighbourhood": neighbourhood,
@@ -669,16 +793,10 @@ def dashboard(
             "price_min": price_min,
             "price_max": price_max,
         },
-        "kpis": {
-            "listings": total,
-            "avg_price": safe_float(prices.mean()) if not prices.empty else None,
-            "entire_pct": round(entire / total * 100, 1) if total else None,
-            "avg_rating": safe_float(ratings.mean()) if not ratings.empty else None,
-            "reviews": int(len(reviews)),
-            "neighbourhoods": active_neighbourhoods,
-        },
+        "kpis": kpis,
         "neighbourhoods": stats,
         "points": points,
+        "ciudad_baseline": CIUDAD_BASELINE,
         "charts": {
             "price_distribution": {
                 "labels": PRICE_LABELS,
@@ -709,8 +827,28 @@ def reviews_analysis(
     price_min: Optional[float] = Query(default=None, ge=0),
     price_max: Optional[float] = Query(default=None, ge=0),
 ):
-    reviews = filtered_reviews(neighbourhood, room_type, price_min, price_max)
-    return review_statistics(reviews)
+    return reviews_cached(neighbourhood, room_type, price_min, price_max)
+
+
+@lru_cache(maxsize=512)
+def reviews_cached(
+    neighbourhood: Optional[str],
+    room_type: Optional[str],
+    price_min: Optional[float],
+    price_max: Optional[float],
+) -> dict:
+    no_filters = (
+        not neighbourhood
+        and not room_type
+        and price_min is None
+        and price_max is None
+    )
+    if no_filters and REVIEW_STATS_BASE:
+        stats = REVIEW_STATS_BASE
+    else:
+        reviews = filtered_reviews(neighbourhood, room_type, price_min, price_max)
+        stats = review_statistics(reviews)
+    return {**stats, "ciudad_baseline": CIUDAD_BASELINE}
 
 
 if APP_DIR.exists():
@@ -720,7 +858,7 @@ if APP_DIR.exists():
 if __name__ == "__main__":
     uvicorn.run(
         "app:app",
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=int(os.getenv("PORT", "8000")),
         reload=False,
     )

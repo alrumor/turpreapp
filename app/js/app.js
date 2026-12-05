@@ -49,6 +49,7 @@ const state = {
   reviewTab: "topics",
   priceLimits: { min: 0, max: 1 },
   metricScale: null,
+  ciudadBaseline: null,
   neighLookup: new Map(),
   map: null,
   geoLayer: null,
@@ -69,6 +70,9 @@ function cacheElements() {
   el.statusText = document.getElementById("statusText");
   el.mapTitle = document.getElementById("mapTitle");
   el.metricSwitch = document.getElementById("metricSwitch");
+  el.sidePanelToggle = document.getElementById("sidePanelToggle");
+  el.workspace = document.querySelector(".workspace");
+  el.sidePanel = document.querySelector(".side-panel");
   el.mapSummary = document.getElementById("mapSummary");
   el.mapLegend = document.getElementById("mapLegend");
   el.neighbourhoodFilter = document.getElementById("neighbourhoodFilter");
@@ -85,6 +89,10 @@ function cacheElements() {
   el.kpiPrice = document.getElementById("kpiPrice");
   el.kpiEntire = document.getElementById("kpiEntire");
   el.kpiRating = document.getElementById("kpiRating");
+  el.kpiListingsBadge = document.getElementById("kpiListingsBadge");
+  el.kpiPriceBadge = document.getElementById("kpiPriceBadge");
+  el.kpiEntireBadge = document.getElementById("kpiEntireBadge");
+  el.kpiRatingBadge = document.getElementById("kpiRatingBadge");
   el.mainChartTabs = document.getElementById("mainChartTabs");
   el.mainChart = document.getElementById("mainChart");
   el.mainChartWrap = document.getElementById("mainChartWrap");
@@ -129,6 +137,7 @@ function configureCharts() {
 }
 
 function wireEvents() {
+  el.sidePanelToggle.addEventListener("click", toggleSidePanel);
   el.metricSwitch.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-metric]");
     if (!button || !state.dashboard) {
@@ -200,15 +209,23 @@ function wireEvents() {
   });
 }
 
+const REQUEST_TIMEOUT_MS = 65000;
+const CONNECTING_MESSAGE =
+  "Conectando con el servidor de datos (puede tardar unos segundos en el primer inicio)...";
+
 async function bootstrap() {
   stopLoadingHints();
-  showLoading("Cargando datos...", "Conectando con el servidor local.");
-  startLoadingHints();
+  showLoading("Conectando con el servidor de datos...", CONNECTING_MESSAGE);
   setStatus("connecting", "Conectando...");
   try {
+    await connectWithRetry();
+    setStatus("connecting", "Cargando datos...");
+    el.loadingTitle.textContent = "Cargando datos...";
+    el.loadingDetail.textContent = "Preparando la capa de barrios y los indicadores de Málaga...";
     const [meta, geo] = await Promise.all([api("/api/meta"), loadGeo()]);
     state.meta = meta;
     state.geo = geo;
+    state.ciudadBaseline = meta.ciudad_baseline || null;
     populateFilters();
     initPriceRange();
     initMapLayers();
@@ -230,12 +247,59 @@ async function bootstrap() {
   }
 }
 
-async function api(path, signal) {
+async function connectWithRetry(options = {}) {
+  const maxAttempts = options.maxAttempts ?? 6;
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const path = options.path ?? "/health";
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await apiOnce(path, null, timeoutMs);
+      return true;
+    } catch (error) {
+      lastError = error;
+      if (attempt === maxAttempts) {
+        break;
+      }
+      await wait(backoffDelay(attempt));
+    }
+  }
+  throw lastError;
+}
+
+async function api(path, signal, options = {}) {
+  const maxAttempts = options.maxAttempts ?? 4;
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (signal && signal.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    try {
+      return await apiOnce(path, signal, timeoutMs);
+    } catch (error) {
+      if (error.name === "AbortError" && signal && signal.aborted) {
+        throw error;
+      }
+      lastError = error;
+      if (error.status && error.status >= 400 && error.status < 500) {
+        throw error;
+      }
+      if (attempt === maxAttempts) {
+        break;
+      }
+      await wait(backoffDelay(attempt), signal);
+    }
+  }
+  throw lastError;
+}
+
+async function apiOnce(path, externalSignal, timeoutMs) {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 60000);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   const forwardAbort = () => controller.abort();
-  if (signal) {
-    signal.addEventListener("abort", forwardAbort, { once: true });
+  if (externalSignal) {
+    externalSignal.addEventListener("abort", forwardAbort, { once: true });
   }
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -244,15 +308,53 @@ async function api(path, signal) {
       cache: "no-store"
     });
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      const error = new Error(`HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
     return await response.json();
+  } catch (error) {
+    if (error.name === "AbortError") {
+      if (externalSignal && externalSignal.aborted) {
+        throw error;
+      }
+      const timeoutError = new Error("timeout");
+      timeoutError.name = "TimeoutError";
+      throw timeoutError;
+    }
+    throw error;
   } finally {
     window.clearTimeout(timeout);
-    if (signal) {
-      signal.removeEventListener("abort", forwardAbort);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", forwardAbort);
     }
   }
+}
+
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
+function backoffDelay(attempt) {
+  return Math.min(600 * 2 ** (attempt - 1), 8000);
 }
 
 async function loadGeo() {
@@ -449,8 +551,8 @@ function initMapLayers() {
       const name = feature.properties.neighbourhood;
       state.geoLayers.set(name, layer);
       layer.bindPopup(neighbourhoodPopup(name), {
-        maxWidth: 290,
-        minWidth: 250,
+        maxWidth: 340,
+        minWidth: 300,
         closeButton: true
       });
       layer.on("mouseover", () => {
@@ -607,6 +709,42 @@ function renderKpis() {
   el.kpiEntire.textContent = formatPercent(kpis.entire_pct);
   el.kpiRating.textContent =
     kpis.avg_rating === null ? "—" : formatDecimal(kpis.avg_rating, 2);
+
+  const active = isFilterActive();
+  const vsCity = kpis.vs_city || {};
+  if (state.dashboard.ciudad_baseline) {
+    state.ciudadBaseline = state.dashboard.ciudad_baseline;
+  }
+  setBadge(el.kpiListingsBadge, vsCity.listings, active);
+  setBadge(el.kpiPriceBadge, vsCity.avg_price, active);
+  setBadge(el.kpiEntireBadge, vsCity.entire_pct, active);
+  setBadge(el.kpiRatingBadge, vsCity.avg_rating, active);
+}
+
+function isFilterActive() {
+  const filters = state.filters;
+  return Boolean(
+    filters.neighbourhood ||
+      filters.roomType ||
+      filters.priceMin !== null ||
+      filters.priceMax !== null
+  );
+}
+
+function setBadge(element, pct, visible) {
+  if (!element) {
+    return;
+  }
+  if (!visible || pct === null || pct === undefined || Number.isNaN(Number(pct))) {
+    element.hidden = true;
+    element.textContent = "";
+    element.classList.remove("is-up", "is-down", "is-flat");
+    return;
+  }
+  element.hidden = false;
+  element.textContent = formatDeltaPct(pct);
+  element.classList.remove("is-up", "is-down", "is-flat");
+  element.classList.add(badgeClass(pct));
 }
 
 function renderMapSummary() {
@@ -670,6 +808,7 @@ function neighbourhoodPopup(name) {
     )}</h3><p class="bar-pop__note">Sin datos para los filtros seleccionados.</p></div>`;
   }
   const entire = stat.entire_pct ?? 0;
+  const vsCity = stat.vs_city || {};
   return `
     <div class="bar-pop">
       <p class="bar-pop__kicker">Barrio</p>
@@ -677,17 +816,17 @@ function neighbourhoodPopup(name) {
       <div class="bar-pop__grid">
         <div class="bar-pop__stat"><span>Alojamientos</span><strong>${formatNumber(
           stat.listings
-        )}</strong></div>
+        )}</strong>${deltaBadgeHtml(vsCity.listings)}</div>
         <div class="bar-pop__stat"><span>Precio medio</span><strong>${formatMoney(
           stat.avg_price
-        )}</strong></div>
+        )}</strong>${deltaBadgeHtml(vsCity.avg_price)}</div>
         <div class="bar-pop__stat"><span>Densidad</span><strong>${formatDecimal(
           stat.density,
           1
-        )}/km²</strong></div>
+        )}/km²</strong>${deltaBadgeHtml(vsCity.density)}</div>
         <div class="bar-pop__stat"><span>Valoración</span><strong>${
           stat.avg_rating === null ? "—" : `${formatDecimal(stat.avg_rating, 2)} / 5`
-        }</strong></div>
+        }</strong>${deltaBadgeHtml(vsCity.avg_rating)}</div>
       </div>
       <div class="bar-pop__split"><span style="width:${clamp(
         entire,
@@ -1133,6 +1272,26 @@ function fitAllNeighbourhoods() {
   }
 }
 
+function toggleSidePanel() {
+  if (!el.workspace || !el.sidePanelToggle) {
+    return;
+  }
+  const hidden = el.workspace.classList.toggle("is-side-hidden");
+  el.sidePanelToggle.setAttribute("aria-pressed", String(hidden));
+  el.sidePanelToggle.textContent = hidden ? "Mostrar panel" : "Ocultar panel";
+  el.sidePanelToggle.setAttribute(
+    "aria-label",
+    hidden ? "Mostrar panel de datos" : "Ocultar panel de datos"
+  );
+  const refresh = () => {
+    if (state.map) {
+      state.map.invalidateSize();
+    }
+  };
+  window.requestAnimationFrame(refresh);
+  window.setTimeout(refresh, 280);
+}
+
 function resetFilters() {
   state.filters = {
     neighbourhood: "",
@@ -1150,14 +1309,18 @@ function resetFilters() {
 }
 
 function setStatus(mode, text) {
-  el.statusPill.classList.remove(
-    "is-connecting",
-    "is-online",
-    "is-updating",
-    "is-error"
-  );
-  el.statusPill.classList.add(`is-${mode}`);
-  el.statusText.textContent = text;
+  if (el.statusPill) {
+    el.statusPill.classList.remove(
+      "is-connecting",
+      "is-online",
+      "is-updating",
+      "is-error"
+    );
+    el.statusPill.classList.add(`is-${mode}`);
+  }
+  if (el.statusText) {
+    el.statusText.textContent = text;
+  }
 }
 
 function showLoading(title, detail) {
@@ -1176,20 +1339,6 @@ function showLoadError() {
   el.loadingDetail.textContent = `Verifica que el backend esté activo en ${API_BASE_URL} y vuelve a intentarlo.`;
   el.retryButton.hidden = false;
   el.loadingScreen.classList.remove("is-hidden");
-}
-
-function startLoadingHints() {
-  stopLoadingHints();
-  state.loadingTimers.push(
-    window.setTimeout(() => {
-      el.loadingDetail.textContent = "Preparando la capa de barrios y los indicadores de Málaga...";
-    }, 3200)
-  );
-  state.loadingTimers.push(
-    window.setTimeout(() => {
-      el.loadingDetail.textContent = "El servidor está despertando. El primer arranque puede tardar unos segundos.";
-    }, 8000)
-  );
 }
 
 function stopLoadingHints() {
@@ -1233,6 +1382,36 @@ function formatPercent(value, digits = 1) {
     return "—";
   }
   return `${formatDecimal(value, digits)} %`;
+}
+
+function formatDeltaPct(value) {
+  let num = Number(value);
+  if (num === 0 || Object.is(num, -0)) {
+    num = 0;
+  }
+  const fixed = num.toFixed(1);
+  const sign = num > 0 ? "+" : "";
+  return `${sign}${fixed} % vs. media Málaga`;
+}
+
+function badgeClass(pct) {
+  const num = Number(pct);
+  if (num > 0) {
+    return "is-up";
+  }
+  if (num < 0) {
+    return "is-down";
+  }
+  return "is-flat";
+}
+
+function deltaBadgeHtml(value) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) {
+    return "";
+  }
+  return `<span class="delta-badge ${badgeClass(value)}">${escapeHtml(
+    formatDeltaPct(Number(value))
+  )}</span>`;
 }
 
 function formatMoney(value) {
