@@ -147,10 +147,12 @@ function wireEvents() {
     el.metricSwitch.querySelectorAll("button").forEach((item) => {
       item.classList.toggle("is-active", item === button);
     });
-    el.mapTitle.textContent =
-      state.metric === "density"
-        ? "Densidad de alojamientos"
-        : "Precio medio por noche";
+    if (el.mapTitle) {
+      el.mapTitle.textContent =
+        state.metric === "density"
+          ? "Densidad de alojamientos"
+          : "Precio medio por noche";
+    }
     computeMetricScale();
     updateChoropleth();
     renderLegend();
@@ -748,6 +750,7 @@ function setBadge(element, pct, visible) {
 }
 
 function renderMapSummary() {
+  if (!el.mapSummary) return;
   const kpis = state.dashboard.kpis;
   if (state.filters.neighbourhood) {
     el.mapSummary.textContent = `${state.filters.neighbourhood} · ${formatNumber(
@@ -1278,9 +1281,12 @@ function toggleSidePanel() {
   }
   const hidden = el.workspace.classList.toggle("is-side-hidden");
   el.sidePanelToggle.setAttribute("aria-pressed", String(hidden));
-  el.sidePanelToggle.textContent = hidden ? "Mostrar panel" : "Ocultar panel";
   el.sidePanelToggle.setAttribute(
     "aria-label",
+    hidden ? "Mostrar panel de datos" : "Ocultar panel de datos"
+  );
+  el.sidePanelToggle.setAttribute(
+    "title",
     hidden ? "Mostrar panel de datos" : "Ocultar panel de datos"
   );
   const refresh = () => {

@@ -16,25 +16,17 @@
 <body>
   <div class="app-shell">
     <main class="workspace">
-      <section class="map-panel" aria-labelledby="mapTitle">
-        <div class="map-header">
-          <div>
-            <p class="eyebrow">Mapa interactivo</p>
-            <h2 id="mapTitle">Densidad de alojamientos</h2>
-          </div>
-          <div class="map-actions">
-            <div class="segmented" id="metricSwitch" role="group" aria-label="Métrica del mapa">
-              <button type="button" data-metric="density" class="is-active">Densidad</button>
-              <button type="button" data-metric="price">Precio medio</button>
-            </div>
-            <button type="button" class="panel-toggle" id="sidePanelToggle" aria-pressed="false" aria-label="Ocultar panel de datos">Ocultar panel</button>
-          </div>
-        </div>
+      <section class="map-panel" aria-label="Mapa de alojamientos de Málaga">
         <div class="map-stage">
           <div id="map"></div>
-          <div class="map-chip" id="mapSummary">Preparando el mapa</div>
+          <div class="segmented map-metric-switch" id="metricSwitch" role="group" aria-label="Métrica del mapa">
+            <button type="button" data-metric="density" class="is-active">Densidad</button>
+            <button type="button" data-metric="price">Precio medio</button>
+          </div>
           <div class="map-legend" id="mapLegend" aria-live="polite"></div>
-          <p class="map-caption">Cada punto es un alojamiento · color por precio</p>
+          <button type="button" class="panel-toggle results-toggle" id="sidePanelToggle" aria-pressed="false" aria-label="Ocultar panel de datos" title="Ocultar panel de datos">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
         </div>
       </section>
 
