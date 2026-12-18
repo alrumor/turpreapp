@@ -1,6 +1,14 @@
+"""API del monitor de presión turística.
+
+Los datos derivados (listings, reseñas procesadas y estadísticas base) se
+precalculan con `python backend/precompute.py` y se guardan en
+`backend/data/processed/`. Al arrancar, el servidor solo lee esos ficheros,
+de modo que el arranque en frío en Render es casi instantáneo.
+"""
+
+import json
 import math
 import os
-import re
 import unicodedata
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -8,9 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
-import numpy as np
 import pandas as pd
-import uvicorn
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -19,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 BASE_DIR = Path(__file__).resolve().parent
 APP_DIR = BASE_DIR.parent / "app"
 DATA_DIR = BASE_DIR / "data"
+PROCESSED_DIR = DATA_DIR / "processed"
 GEOJSON_PATH = APP_DIR / "data" / "barrios.geojson"
 
 ROOM_LABELS = {
@@ -206,8 +213,6 @@ def normalize_text(value: str) -> str:
 def load_geojson() -> dict:
     if not GEOJSON_PATH.exists():
         return {"type": "FeatureCollection", "features": []}
-    import json
-
     with GEOJSON_PATH.open("r", encoding="utf-8") as handle:
         return json.load(handle)
 
@@ -509,111 +514,38 @@ def compute_ciudad_baseline(
 
 
 def load_data() -> None:
+    """Carga los datos precalculados por `backend/precompute.py`.
+
+    Antes se leían los CSV y se procesaban 45.000 reseñas en cada arranque,
+    lo que en la instancia free de Render agotaba el tiempo de spin-up.
+    """
     global GEOJSON, GEO_NAMES, GEO_AREAS, NEIGHBOURHOOD_NAMES
     global LISTINGS, REVIEWS, PRICE_P99
     global REVIEW_DATE_MIN, REVIEW_DATE_MAX
     global NEIGHBOURHOOD_STATS_BASE, CIUDAD_BASELINE, REVIEW_STATS_BASE
 
-    GEOJSON = load_geojson()
-    GEO_NAMES = [
-        feature["properties"]["neighbourhood"] for feature in GEOJSON["features"]
-    ]
-    GEO_AREAS = {
-        feature["properties"]["neighbourhood"]: geometry_area(feature["geometry"])
-        for feature in GEOJSON["features"]
-    }
+    listings_path = PROCESSED_DIR / "listings.pkl"
+    reviews_path = PROCESSED_DIR / "reviews.pkl"
+    meta_path = PROCESSED_DIR / "meta.json"
+    if not (listings_path.exists() and reviews_path.exists() and meta_path.exists()):
+        raise FileNotFoundError(
+            "Faltan los datos precalculados en backend/data/processed/. "
+            "Ejecuta `python backend/precompute.py` desde la raíz del repositorio."
+        )
 
-    listings = pd.read_csv(DATA_DIR / "listings_clean.csv")
-    listings["price"] = pd.to_numeric(listings["price"], errors="coerce").round(2)
-    listings["latitude"] = pd.to_numeric(listings["latitude"], errors="coerce")
-    listings["longitude"] = pd.to_numeric(listings["longitude"], errors="coerce")
-    listings["number_of_reviews"] = (
-        pd.to_numeric(listings["number_of_reviews"], errors="coerce").fillna(0).astype(int)
-    )
-    listings["review_scores_rating"] = pd.to_numeric(
-        listings["review_scores_rating"], errors="coerce"
-    )
-    listings["neighbourhood_cleansed"] = listings["neighbourhood_cleansed"].astype(str)
-    listings["room_type"] = listings["room_type"].astype(str)
-    LISTINGS = listings.dropna(subset=["latitude", "longitude"]).reset_index(drop=True)
-
-    valid_prices = LISTINGS["price"].dropna()
-    PRICE_P99 = float(valid_prices.quantile(0.99)) if not valid_prices.empty else 0.0
-
-    reviews = pd.read_csv(DATA_DIR / "reviews_clean.csv", parse_dates=["date"])
-    reviews["listing_id"] = pd.to_numeric(reviews["listing_id"], errors="coerce")
-    reviews = reviews.dropna(subset=["listing_id"]).copy()
-    reviews["listing_id"] = reviews["listing_id"].astype(int)
-    reviews["comments"] = reviews["comments"].fillna("").astype(str)
-    reviews = reviews.merge(
-        LISTINGS[["id", "neighbourhood_cleansed", "room_type", "price"]],
-        left_on="listing_id",
-        right_on="id",
-        how="inner",
-    ).drop(columns=["id"])
-
-    sentiment_values = np.zeros(len(reviews), dtype=np.int8)
-    aspect_scores = {key: np.zeros(len(reviews), dtype=np.int8) for key in ASPECTS}
-    aspect_mentions = {key: np.zeros(len(reviews), dtype=bool) for key in ASPECTS}
-
-    for index, comment in enumerate(reviews["comments"]):
-        normalized = normalize_text(comment)
-        positive_total = sum(normalized.count(word) for word in POSITIVE_WORDS)
-        negative_total = sum(normalized.count(word) for word in NEGATIVE_WORDS)
-        if positive_total > negative_total:
-            overall = 1
-        elif negative_total > positive_total:
-            overall = -1
-        else:
-            overall = 0
-        sentiment_values[index] = overall
-        sentences = [
-            sentence
-            for sentence in re.split(r"[.!?;\n]+", normalized)
-            if sentence.strip()
-        ]
-        for key, (_, terms) in ASPECTS.items():
-            if not any(term in normalized for term in terms):
-                continue
-            aspect_mentions[key][index] = True
-            positive_aspect = 0
-            negative_aspect = 0
-            for sentence in sentences:
-                if not any(term in sentence for term in terms):
-                    continue
-                positive_aspect += sum(
-                    sentence.count(word) for word in POSITIVE_WORDS
-                )
-                negative_aspect += sum(
-                    sentence.count(word) for word in NEGATIVE_WORDS
-                )
-            if positive_aspect == negative_aspect:
-                aspect_scores[key][index] = overall
-            else:
-                aspect_scores[key][index] = (
-                    1 if positive_aspect > negative_aspect else -1
-                )
-
-    reviews["sentiment"] = sentiment_values
-    for key in ASPECTS:
-        reviews[f"mention_{key}"] = aspect_mentions[key]
-        reviews[f"score_{key}"] = aspect_scores[key]
-    REVIEWS = reviews
-
-    review_dates = REVIEWS["date"].dropna()
-    REVIEW_DATE_MIN = review_dates.min().strftime("%Y-%m-%d") if not review_dates.empty else None
-    REVIEW_DATE_MAX = review_dates.max().strftime("%Y-%m-%d") if not review_dates.empty else None
-
-    names = GEO_NAMES or sorted(LISTINGS["neighbourhood_cleansed"].dropna().unique().tolist())
-    NEIGHBOURHOOD_NAMES = names
-
-    raw_per_barrio = neighbourhood_stats(LISTINGS, REVIEWS, names, GEO_AREAS)
-    CIUDAD_BASELINE = compute_ciudad_baseline(LISTINGS, names, raw_per_barrio)
-    NEIGHBOURHOOD_STATS_BASE = [
-        {**item, "vs_city": city_variation(item, CIUDAD_BASELINE)}
-        for item in raw_per_barrio
-    ]
-    REVIEW_STATS_BASE = review_statistics(REVIEWS)
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    GEOJSON = {"type": "FeatureCollection", "features": []}
+    GEO_NAMES = meta["geo_names"]
+    GEO_AREAS = meta["geo_areas"]
+    PRICE_P99 = meta["price_p99"]
+    REVIEW_DATE_MIN = meta["review_date_min"]
+    REVIEW_DATE_MAX = meta["review_date_max"]
+    NEIGHBOURHOOD_NAMES = meta["neighbourhood_names"]
+    CIUDAD_BASELINE = meta["ciudad_baseline"]
+    NEIGHBOURHOOD_STATS_BASE = meta["neighbourhood_stats_base"]
+    REVIEW_STATS_BASE = meta["review_stats_base"]
+    LISTINGS = pd.read_pickle(listings_path)
+    REVIEWS = pd.read_pickle(reviews_path)
 
 
 def release_data() -> None:
@@ -856,6 +788,8 @@ if APP_DIR.exists():
 
 
 if __name__ == "__main__":
+    import uvicorn
+
     uvicorn.run(
         "app:app",
         host="127.0.0.1",
