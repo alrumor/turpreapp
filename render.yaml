@@ -6,5 +6,7 @@ services:
     buildCommand: pip install -r backend/requirements.txt
     startCommand: uvicorn backend.app:app --host 0.0.0.0 --port $PORT
     envVars:
+      # pandas 3.1.2 y numpy 2.5.5 exigen Python >= 3.12. Con el 3.11.9
+      # anterior, `pip install -r backend/requirements.txt` fallaba en el build.
       - key: PYTHON_VERSION
-        value: "3.11.9"
+        value: "3.14.3"
